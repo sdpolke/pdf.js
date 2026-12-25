@@ -22,44 +22,48 @@ import { AppOptions, OptionKind } from "./app_options.js";
  */
 class BasePreferences {
   #defaults = Object.freeze(
-    typeof PDFJSDev === "undefined"
-      ? AppOptions.getAll(OptionKind.PREFERENCE)
-      : PDFJSDev.eval("DEFAULT_PREFERENCES")
+    AppOptions.getAll(OptionKind.PREFERENCE, /* defaultOnly = */ true)
   );
-
-  #prefs = Object.create(null);
 
   #initializedPromise = null;
 
   constructor() {
-    if (this.constructor === BasePreferences) {
+    if (
+      (typeof PDFJSDev === "undefined" || PDFJSDev.test("TESTING")) &&
+      this.constructor === BasePreferences
+    ) {
       throw new Error("Cannot initialize BasePreferences.");
     }
 
-    if (typeof PDFJSDev !== "undefined" && PDFJSDev.test("CHROME")) {
-      Object.defineProperty(this, "defaults", {
-        get() {
-          return this.#defaults;
-        },
-      });
-    }
-
     this.#initializedPromise = this._readFromStorage(this.#defaults).then(
-      prefs => {
-        for (const name in this.#defaults) {
-          const prefValue = prefs?.[name];
-          // Ignore preferences whose types don't match the default values.
-          if (typeof prefValue === typeof this.#defaults[name]) {
-            this.#prefs[name] = prefValue;
-          }
+      ({ browserPrefs, prefs }) => {
+        if (
+          (typeof PDFJSDev === "undefined" || PDFJSDev.test("GENERIC")) &&
+          AppOptions._checkDisablePreferences()
+        ) {
+          return;
         }
+        AppOptions.setAll({ ...browserPrefs, ...prefs }, /* prefs = */ true);
       }
     );
+
+    if (
+      typeof PDFJSDev === "undefined" ||
+      PDFJSDev.test("(TESTING && !LIB) || MOZCENTRAL")
+    ) {
+      window.addEventListener(
+        "updatedPreference",
+        async ({ detail: { name, value } }) => {
+          await this.#initializedPromise;
+          AppOptions.setAll({ [name]: value }, /* prefs = */ true);
+        }
+      );
+    }
   }
 
   /**
    * Stub function for writing preferences to storage.
-   * @param {Object} prefObj The preferences that should be written to storage.
+   * @param {object} prefObj The preferences that should be written to storage.
    * @returns {Promise} A promise that is resolved when the preference values
    *                    have been written.
    */
@@ -69,7 +73,7 @@ class BasePreferences {
 
   /**
    * Stub function for reading preferences from storage.
-   * @param {Object} prefObj The preferences that should be read from storage.
+   * @param {object} prefObj The preferences that should be read from storage.
    * @returns {Promise} A promise that is resolved with an {Object} containing
    *                    the preferences that have been read.
    */
@@ -87,14 +91,9 @@ class BasePreferences {
       throw new Error("Please use `about:config` to change preferences.");
     }
     await this.#initializedPromise;
-    const prefs = this.#prefs;
+    AppOptions.setAll(this.#defaults, /* prefs = */ true);
 
-    this.#prefs = Object.create(null);
-    return this._writeToStorage(this.#defaults).catch(reason => {
-      // Revert all preference values, since writing to storage failed.
-      this.#prefs = prefs;
-      throw reason;
-    });
+    await this._writeToStorage(this.#defaults);
   }
 
   /**
@@ -105,41 +104,14 @@ class BasePreferences {
    *                    provided that the preference exists and the types match.
    */
   async set(name, value) {
-    if (typeof PDFJSDev !== "undefined" && PDFJSDev.test("MOZCENTRAL")) {
-      throw new Error("Please use `about:config` to change preferences.");
-    }
     await this.#initializedPromise;
-    const defaultValue = this.#defaults[name],
-      prefs = this.#prefs;
+    AppOptions.setAll({ [name]: value }, /* prefs = */ true);
 
-    if (defaultValue === undefined) {
-      throw new Error(`Set preference: "${name}" is undefined.`);
-    } else if (value === undefined) {
-      throw new Error("Set preference: no value is specified.");
-    }
-    const valueType = typeof value,
-      defaultType = typeof defaultValue;
-
-    if (valueType !== defaultType) {
-      if (valueType === "number" && defaultType === "string") {
-        value = value.toString();
-      } else {
-        throw new Error(
-          `Set preference: "${value}" is a ${valueType}, expected a ${defaultType}.`
-        );
-      }
-    } else {
-      if (valueType === "number" && !Number.isInteger(value)) {
-        throw new Error(`Set preference: "${value}" must be an integer.`);
-      }
-    }
-
-    this.#prefs[name] = value;
-    return this._writeToStorage(this.#prefs).catch(reason => {
-      // Revert all preference values, since writing to storage failed.
-      this.#prefs = prefs;
-      throw reason;
-    });
+    await this._writeToStorage(
+      typeof PDFJSDev !== "undefined" && PDFJSDev.test("MOZCENTRAL")
+        ? { [name]: AppOptions.get(name) }
+        : AppOptions.getAll(OptionKind.PREFERENCE)
+    );
   }
 
   /**
@@ -149,28 +121,19 @@ class BasePreferences {
    *                    containing the value of the preference.
    */
   async get(name) {
-    await this.#initializedPromise;
-    const defaultValue = this.#defaults[name];
-
-    if (defaultValue === undefined) {
-      throw new Error(`Get preference: "${name}" is undefined.`);
+    if (typeof PDFJSDev !== "undefined" && PDFJSDev.test("MOZCENTRAL")) {
+      throw new Error("Not implemented: get");
     }
-    return this.#prefs[name] ?? defaultValue;
+    await this.#initializedPromise;
+    return AppOptions.get(name);
   }
 
-  /**
-   * Get the values of all preferences.
-   * @returns {Promise} A promise that is resolved with an {Object} containing
-   *                    the values of all preferences.
-   */
-  async getAll() {
-    await this.#initializedPromise;
-    const obj = Object.create(null);
+  get defaults() {
+    return this.#defaults;
+  }
 
-    for (const name in this.#defaults) {
-      obj[name] = this.#prefs[name] ?? this.#defaults[name];
-    }
-    return obj;
+  get initializedPromise() {
+    return this.#initializedPromise;
   }
 }
 

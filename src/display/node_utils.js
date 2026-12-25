@@ -12,15 +12,12 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-/* globals __non_webpack_require__ */
+/* globals process */
 
-import {
-  BaseCanvasFactory,
-  BaseCMapReaderFactory,
-  BaseFilterFactory,
-  BaseStandardFontDataFactory,
-} from "./base_factory.js";
-import { isNodeJS } from "../shared/util.js";
+import { isNodeJS, warn } from "../shared/util.js";
+import { BaseBinaryDataFactory } from "./binary_data_factory.js";
+import { BaseCanvasFactory } from "./canvas_factory.js";
+import { BaseFilterFactory } from "./filter_factory.js";
 
 if (typeof PDFJSDev !== "undefined" && PDFJSDev.test("MOZCENTRAL")) {
   throw new Error(
@@ -28,38 +25,54 @@ if (typeof PDFJSDev !== "undefined" && PDFJSDev.test("MOZCENTRAL")) {
   );
 }
 
-if (typeof PDFJSDev !== "undefined" && !PDFJSDev.test("SKIP_BABEL")) {
-  (function checkDOMMatrix() {
-    if (globalThis.DOMMatrix || !isNodeJS) {
-      return;
-    }
-    globalThis.DOMMatrix = __non_webpack_require__("canvas").DOMMatrix;
-  })();
+if (isNodeJS) {
+  if (typeof PDFJSDev === "undefined" || PDFJSDev.test("SKIP_BABEL")) {
+    warn("Please use the `legacy` build in Node.js environments.");
+  } else {
+    let canvas;
+    try {
+      const require = process
+        .getBuiltinModule("module")
+        .createRequire(import.meta.url);
 
-  (function checkPath2D() {
-    if (globalThis.Path2D || !isNodeJS) {
-      return;
+      try {
+        canvas = require("@napi-rs/canvas");
+      } catch (ex) {
+        warn(`Cannot load "@napi-rs/canvas" package: "${ex}".`);
+      }
+    } catch (ex) {
+      warn(`Cannot access the \`require\` function: "${ex}".`);
     }
-    const { CanvasRenderingContext2D } = __non_webpack_require__("canvas");
-    const { polyfillPath2D } = __non_webpack_require__("path2d-polyfill");
 
-    globalThis.CanvasRenderingContext2D = CanvasRenderingContext2D;
-    polyfillPath2D(globalThis);
-  })();
+    if (!globalThis.DOMMatrix) {
+      if (canvas?.DOMMatrix) {
+        globalThis.DOMMatrix = canvas.DOMMatrix;
+      } else {
+        warn("Cannot polyfill `DOMMatrix`, rendering may be broken.");
+      }
+    }
+    if (!globalThis.Path2D) {
+      if (canvas?.Path2D) {
+        globalThis.Path2D = canvas.Path2D;
+      } else {
+        warn("Cannot polyfill `Path2D`, rendering may be broken.");
+      }
+    }
+    if (!globalThis.navigator?.language) {
+      globalThis.navigator = {
+        language: "en-US",
+        platform: "",
+        userAgent: "",
+      };
+    }
+  }
 }
 
-const fetchData = function (url) {
-  return new Promise((resolve, reject) => {
-    const fs = __non_webpack_require__("fs");
-    fs.readFile(url, (error, data) => {
-      if (error || !data) {
-        reject(new Error(error));
-        return;
-      }
-      resolve(new Uint8Array(data));
-    });
-  });
-};
+async function fetchData(url) {
+  const fs = process.getBuiltinModule("fs/promises");
+  const data = await fs.readFile(url);
+  return new Uint8Array(data);
+}
 
 class NodeFilterFactory extends BaseFilterFactory {}
 
@@ -68,34 +81,26 @@ class NodeCanvasFactory extends BaseCanvasFactory {
    * @ignore
    */
   _createCanvas(width, height) {
-    const Canvas = __non_webpack_require__("canvas");
-    return Canvas.createCanvas(width, height);
+    const require = process
+      .getBuiltinModule("module")
+      .createRequire(import.meta.url);
+    const canvas = require("@napi-rs/canvas");
+    return canvas.createCanvas(width, height);
   }
 }
 
-class NodeCMapReaderFactory extends BaseCMapReaderFactory {
+class NodeBinaryDataFactory extends BaseBinaryDataFactory {
   /**
    * @ignore
    */
-  _fetchData(url, compressionType) {
-    return fetchData(url).then(data => {
-      return { cMapData: data, compressionType };
-    });
-  }
-}
-
-class NodeStandardFontDataFactory extends BaseStandardFontDataFactory {
-  /**
-   * @ignore
-   */
-  _fetchData(url) {
+  async _fetch(url, kind) {
     return fetchData(url);
   }
 }
 
 export {
+  fetchData,
+  NodeBinaryDataFactory,
   NodeCanvasFactory,
-  NodeCMapReaderFactory,
   NodeFilterFactory,
-  NodeStandardFontDataFactory,
 };

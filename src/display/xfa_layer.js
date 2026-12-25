@@ -13,22 +13,141 @@
  * limitations under the License.
  */
 
-/** @typedef {import("./display_utils").PageViewport} PageViewport */
-/** @typedef {import("../../web/interfaces").IPDFLinkService} IPDFLinkService */
+// eslint-disable-next-line max-len
+/** @typedef {import("./annotation_storage").AnnotationStorage} AnnotationStorage */
+// eslint-disable-next-line max-len
+/** @typedef {import("../../web/pdf_link_service.js").PDFLinkService} PDFLinkService */
 
+import { shadow, SVG_NS } from "../shared/util.js";
+import { PageViewport } from "./page_viewport.js";
 import { XfaText } from "./xfa_text.js";
 
 /**
- * @typedef {Object} XfaLayerParameters
+ * @typedef {object} XfaLayerParameters
  * @property {PageViewport} viewport
  * @property {HTMLDivElement} div
- * @property {Object} xfaHtml
+ * @property {object} xfaHtml
  * @property {AnnotationStorage} [annotationStorage]
- * @property {IPDFLinkService} linkService
+ * @property {PDFLinkService} linkService
  * @property {string} [intent] - (default value is 'display').
  */
 
+const disallowedRichTextStyleRegExp = /url\(|image-set\(/i;
+
+const disallowedEventHandlerAttrRegExp = /^on/i;
+
 class XfaLayer {
+  static get _allowedHtmlElements() {
+    return shadow(
+      this,
+      "_allowedHtmlElements",
+      new Set([
+        "a",
+        "b",
+        "br",
+        "button",
+        "div",
+        "i",
+        "img",
+        "input",
+        "label",
+        "li",
+        "ol",
+        "option",
+        "p",
+        "select",
+        "span",
+        "sub",
+        "sup",
+        "textarea",
+        "ul",
+      ])
+    );
+  }
+
+  static get _allowedSvgElements() {
+    return shadow(
+      this,
+      "_allowedSvgElements",
+      new Set(["ellipse", "line", "path", "rect", "svg"])
+    );
+  }
+
+  // The elements the rich text renderer is allowed to create: this matches the
+  // (much smaller) set the worker can emit for rich text, see
+  // `src/core/xfa/xhtml.js`. In particular no SVG and no interactive/form
+  // elements are allowed here.
+  static get _allowedRichTextElements() {
+    return shadow(
+      this,
+      "_allowedRichTextElements",
+      new Set([
+        "a",
+        "b",
+        "br",
+        "div",
+        "i",
+        "li",
+        "ol",
+        "p",
+        "span",
+        "sub",
+        "sup",
+        "ul",
+      ])
+    );
+  }
+
+  static get _allowedRichTextAttributes() {
+    return shadow(
+      this,
+      "_allowedRichTextAttributes",
+      new Set(["class", "dir", "style"])
+    );
+  }
+
+  // The CSS properties the rich text renderer is allowed to set (camel-cased,
+  // as produced by `mapStyle` in `src/core/xfa/xhtml.js`). This mirrors that
+  // file's `VALID_STYLES`, so it excludes anything that could load a remote
+  // resource or escape the layout (e.g. `position`, `zIndex`, `background`).
+  static get _allowedRichTextStyles() {
+    return shadow(
+      this,
+      "_allowedRichTextStyles",
+      new Set([
+        "color",
+        "font",
+        "fontFamily",
+        "fontSize",
+        "fontStretch",
+        "fontStyle",
+        "fontWeight",
+        "kerningMode",
+        "letterSpacing",
+        "lineHeight",
+        "margin",
+        "marginBottom",
+        "marginLeft",
+        "marginRight",
+        "marginTop",
+        "orphans",
+        "paddingLeft",
+        "paddingRight",
+        "breakAfter",
+        "breakBefore",
+        "breakInside",
+        "tabInterval",
+        "tabStop",
+        "textAlign",
+        "textDecoration",
+        "textIndent",
+        "transform",
+        "verticalAlign",
+        "widows",
+      ])
+    );
+  }
+
   static setupStorage(html, id, element, storage, intent) {
     const storedData = storage.getValue(id, { value: null });
     switch (element.name) {
@@ -79,9 +198,12 @@ class XfaLayer {
         break;
       case "select":
         if (storedData.value !== null) {
+          html.setAttribute("value", storedData.value);
           for (const option of element.children) {
             if (option.attributes.value === storedData.value) {
               option.attributes.selected = true;
+            } else if (Object.hasOwn(option.attributes, "selected")) {
+              delete option.attributes.selected;
             }
           }
         }
@@ -107,7 +229,15 @@ class XfaLayer {
       attributes.name = `${attributes.name}-${intent}`;
     }
     for (const [key, value] of Object.entries(attributes)) {
-      if (value === null || value === undefined) {
+      if (
+        value === null ||
+        value === undefined ||
+        disallowedEventHandlerAttrRegExp.test(key)
+      ) {
+        continue;
+      }
+
+      if (intent === "richText" && !this._allowedRichTextAttributes.has(key)) {
         continue;
       }
 
@@ -126,7 +256,19 @@ class XfaLayer {
           html.setAttribute("data-element-id", value);
           break;
         case "style":
-          Object.assign(html.style, value);
+          if (intent === "richText") {
+            const allowedStyles = this._allowedRichTextStyles;
+            for (const [styleName, styleValue] of Object.entries(value)) {
+              if (
+                allowedStyles.has(styleName) &&
+                !disallowedRichTextStyleRegExp.test(styleValue)
+              ) {
+                html.style[styleName] = styleValue;
+              }
+            }
+          } else {
+            Object.assign(html.style, value);
+          }
           break;
         case "textContent":
           html.textContent = value;
@@ -138,8 +280,9 @@ class XfaLayer {
       }
     }
 
-    if (isHTMLAnchorElement) {
-      linkService.addLinkAttributes(
+    // An invalid URL (e.g. javascript:) has been replaced by an empty string.
+    if (isHTMLAnchorElement && attributes.href) {
+      linkService?.addLinkAttributes(
         html,
         attributes.href,
         attributes.newWindow
@@ -152,9 +295,24 @@ class XfaLayer {
     }
   }
 
+  static #createElement(name, xmlns, intent) {
+    if (intent === "richText") {
+      return !xmlns && this._allowedRichTextElements.has(name)
+        ? document.createElement(name)
+        : null;
+    }
+    if (xmlns) {
+      return xmlns === SVG_NS && this._allowedSvgElements.has(name)
+        ? document.createElementNS(SVG_NS, name)
+        : null;
+    }
+    return this._allowedHtmlElements.has(name)
+      ? document.createElement(name)
+      : null;
+  }
+
   /**
    * Render the XFA layer.
-   *
    * @param {XfaLayerParameters} parameters
    */
   static render(parameters) {
@@ -162,7 +320,9 @@ class XfaLayer {
     const linkService = parameters.linkService;
     const root = parameters.xfaHtml;
     const intent = parameters.intent || "display";
-    const rootHtml = document.createElement(root.name);
+    const rootHtml =
+      this.#createElement(root.name, root.attributes?.xmlns, intent) ??
+      document.createElement("div");
     if (root.attributes) {
       this.setAttributes({
         html: rootHtml,
@@ -171,8 +331,8 @@ class XfaLayer {
         linkService,
       });
     }
-    const stack = [[root, -1, rootHtml]];
 
+    const isNotForRichText = intent !== "richText";
     const rootDiv = parameters.div;
     rootDiv.append(rootHtml);
 
@@ -182,12 +342,27 @@ class XfaLayer {
     }
 
     // Set defaults.
-    if (intent !== "richText") {
+    if (isNotForRichText) {
       rootDiv.setAttribute("class", "xfaLayer xfaFont");
     }
 
     // Text nodes used for the text highlighter.
     const textDivs = [];
+
+    // In the rich text context, it's possible to just have a text node without
+    // a root element, so we handle this case here (see issue 17215).
+    if (root.children.length === 0) {
+      if (root.value) {
+        const node = document.createTextNode(root.value);
+        rootHtml.append(node);
+        if (isNotForRichText && XfaText.shouldBuildText(root.name)) {
+          textDivs.push(node);
+        }
+      }
+      return { textDivs };
+    }
+
+    const stack = [[root, -1, rootHtml]];
 
     while (stack.length > 0) {
       const [parent, i, html] = stack.at(-1);
@@ -209,11 +384,13 @@ class XfaLayer {
         continue;
       }
 
-      let childHtml;
-      if (child?.attributes?.xmlns) {
-        childHtml = document.createElementNS(child.attributes.xmlns, name);
-      } else {
-        childHtml = document.createElement(name);
+      const childHtml = this.#createElement(
+        name,
+        child.attributes?.xmlns,
+        intent
+      );
+      if (!childHtml) {
+        continue;
       }
 
       html.append(childHtml);
@@ -227,11 +404,11 @@ class XfaLayer {
         });
       }
 
-      if (child.children && child.children.length > 0) {
+      if (child.children?.length > 0) {
         stack.push([child, -1, childHtml]);
       } else if (child.value) {
         const node = document.createTextNode(child.value);
-        if (XfaText.shouldBuildText(name)) {
+        if (isNotForRichText && XfaText.shouldBuildText(name)) {
           textDivs.push(node);
         }
         childHtml.append(node);
@@ -267,13 +444,26 @@ class XfaLayer {
 
   /**
    * Update the XFA layer.
-   *
    * @param {XfaLayerParameters} parameters
    */
   static update(parameters) {
     const transform = `matrix(${parameters.viewport.transform.join(",")})`;
     parameters.div.style.transform = transform;
     parameters.div.hidden = false;
+  }
+
+  /**
+   * NOTE: This is (mostly) intended to support printing of XFA forms.
+   */
+  static getPageViewport(xfaPage, { scale = 1, rotation = 0 }) {
+    const { width, height } = xfaPage.attributes.style;
+
+    return new PageViewport({
+      viewBox: [0, 0, parseInt(width, 10), parseInt(height, 10)],
+      userUnit: 1,
+      scale,
+      rotation,
+    });
   }
 }
 

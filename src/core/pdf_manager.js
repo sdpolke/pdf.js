@@ -16,14 +16,22 @@
 import {
   createValidAbsoluteUrl,
   FeatureTest,
-  shadow,
   unreachable,
   warn,
 } from "../shared/util.js";
+import {
+  MissingDataException,
+  XRefEntryException,
+  XRefParseException,
+} from "./core_utils.js";
 import { ChunkedStreamManager } from "./chunked_stream.js";
-import { MissingDataException } from "./core_utils.js";
+import { ImageResizer } from "./image_resizer.js";
 import { PDFDocument } from "./document.js";
 import { Stream } from "./stream.js";
+
+/**
+ * @typedef { LocalPdfManager | NetworkPdfManager } PdfManager
+ */
 
 function parseDocBaseUrl(url) {
   if (url) {
@@ -37,20 +45,39 @@ function parseDocBaseUrl(url) {
 }
 
 class BasePdfManager {
-  constructor(args) {
-    if (this.constructor === BasePdfManager) {
+  constructor({
+    // source,
+    // disableAutoFetch,
+    docBaseUrl,
+    docId,
+    enableXfa,
+    evaluatorOptions,
+    handler,
+    // length,
+    password,
+    // rangeChunkSize,
+  }) {
+    if (
+      (typeof PDFJSDev === "undefined" || PDFJSDev.test("TESTING")) &&
+      this.constructor === BasePdfManager
+    ) {
       unreachable("Cannot initialize BasePdfManager.");
     }
-    this._docBaseUrl = parseDocBaseUrl(args.docBaseUrl);
-    this._docId = args.docId;
-    this._password = args.password;
-    this.enableXfa = args.enableXfa;
+    this._docBaseUrl = parseDocBaseUrl(docBaseUrl);
+    this._docId = docId;
+    this._password = password;
+    this.enableXfa = enableXfa;
 
-    // Check `OffscreenCanvas` support once, rather than repeatedly throughout
-    // the worker-thread code.
-    args.evaluatorOptions.isOffscreenCanvasSupported &&=
+    // Check `OffscreenCanvas` and `ImageDecoder` support once,
+    // rather than repeatedly throughout the worker-thread code.
+    evaluatorOptions.isOffscreenCanvasSupported &&=
       FeatureTest.isOffscreenCanvasSupported;
-    this.evaluatorOptions = args.evaluatorOptions;
+    evaluatorOptions.isImageDecoderSupported &&=
+      FeatureTest.isImageDecoderSupported;
+
+    this.evaluatorOptions = Object.freeze(evaluatorOptions);
+    this.binaryDataContext = { handler, options: this.evaluatorOptions };
+    this.imageResizer = new ImageResizer(this.evaluatorOptions);
   }
 
   get docId() {
@@ -62,40 +89,44 @@ class BasePdfManager {
   }
 
   get docBaseUrl() {
-    const catalog = this.pdfDocument.catalog;
-    return shadow(this, "docBaseUrl", catalog.baseUrl || this._docBaseUrl);
+    return this._docBaseUrl;
   }
 
   ensureDoc(prop, args) {
     return this.ensure(this.pdfDocument, prop, args);
   }
 
-  ensureXRef(prop, args) {
-    return this.ensure(this.pdfDocument.xref, prop, args);
-  }
-
   ensureCatalog(prop, args) {
     return this.ensure(this.pdfDocument.catalog, prop, args);
   }
 
+  async initDocument(recoveryMode) {
+    await this.ensureDoc("checkHeader");
+    await this.ensureDoc("parseStartXRef");
+    await this.ensureDoc("parse", [recoveryMode]);
+
+    if (this.enableXfa) {
+      try {
+        await this.ensureDoc("loadXfaFactory");
+      } catch (reason) {
+        if (reason instanceof XRefEntryException && !recoveryMode) {
+          await this.cleanup();
+          throw new XRefParseException();
+        }
+        warn(`Cannot load XFA data: "${reason}".`);
+      }
+    }
+
+    // Check that at least the first page can be successfully loaded,
+    // since otherwise the XRef table is definitely not valid.
+    await this.ensureDoc("checkFirstPage", [recoveryMode]);
+    // Check that the last page can be successfully loaded, to ensure that
+    // `numPages` is correct, and fallback to walking the entire /Pages-tree.
+    await this.ensureDoc("checkLastPage", [recoveryMode]);
+  }
+
   getPage(pageIndex) {
     return this.pdfDocument.getPage(pageIndex);
-  }
-
-  fontFallback(id, handler) {
-    return this.pdfDocument.fontFallback(id, handler);
-  }
-
-  loadXfaFonts(handler, task) {
-    return this.pdfDocument.loadXfaFonts(handler, task);
-  }
-
-  loadXfaImages() {
-    return this.pdfDocument.loadXfaImages();
-  }
-
-  serializeXfaData(annotationStorage) {
-    return this.pdfDocument.serializeXfaData(annotationStorage);
   }
 
   cleanup(manuallyTriggered = false) {
@@ -118,13 +149,19 @@ class BasePdfManager {
     unreachable("Abstract method `sendProgressiveData` called");
   }
 
+  /**
+   * Set password.
+   * @param {string} password
+   *   New password.
+   * @returns {undefined}
+   *   Nothing.
+   */
   updatePassword(password) {
     this._password = password;
+    this.pdfDocument.xref.encrypt?.setPassword(password);
   }
 
-  terminate(reason) {
-    unreachable("Abstract method `terminate` called");
-  }
+  terminate(reason) {}
 }
 
 class LocalPdfManager extends BasePdfManager {
@@ -138,21 +175,12 @@ class LocalPdfManager extends BasePdfManager {
 
   async ensure(obj, prop, args) {
     const value = obj[prop];
-    if (typeof value === "function") {
-      return value.apply(obj, args);
-    }
-    return value;
-  }
-
-  requestRange(begin, end) {
-    return Promise.resolve();
+    return typeof value === "function" ? value.apply(obj, args) : value;
   }
 
   requestLoadedStream(noFetch = false) {
     return this._loadedStreamPromise;
   }
-
-  terminate(reason) {}
 }
 
 class NetworkPdfManager extends BasePdfManager {
@@ -171,10 +199,7 @@ class NetworkPdfManager extends BasePdfManager {
   async ensure(obj, prop, args) {
     try {
       const value = obj[prop];
-      if (typeof value === "function") {
-        return value.apply(obj, args);
-      }
-      return value;
+      return typeof value === "function" ? await value.apply(obj, args) : value;
     } catch (ex) {
       if (!(ex instanceof MissingDataException)) {
         throw ex;
@@ -197,6 +222,7 @@ class NetworkPdfManager extends BasePdfManager {
   }
 
   terminate(reason) {
+    super.terminate(reason);
     this.streamManager.abort(reason);
   }
 }

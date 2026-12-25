@@ -13,98 +13,170 @@
  * limitations under the License.
  */
 
-:root {
-  --highlight-bg-color: rgba(180, 0, 170, 1);
-  --highlight-selected-bg-color: rgba(0, 100, 0, 1);
-}
-
-@media screen and (forced-colors: active) {
-  :root {
-    --highlight-bg-color: Highlight;
-    --highlight-selected-bg-color: ButtonText;
-  }
-}
-
 .textLayer {
+  --layer-zoom: var(--total-scale-factor, 1);
+  /* Keep highlight decorations and debug borders independent of PDF zoom. */
+  --text-layer-screen-px: calc(1px / var(--layer-zoom));
+
+  color-scheme: only light;
+  zoom: var(--layer-zoom);
+
   position: absolute;
   text-align: initial;
   inset: 0;
-  overflow: hidden;
-  opacity: 0.25;
+  overflow: clip;
+  opacity: 1;
   line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
   text-size-adjust: none;
   forced-color-adjust: none;
   transform-origin: 0 0;
-  z-index: 2;
+  caret-color: CanvasText;
+  z-index: 0;
+
+  &.highlighting {
+    touch-action: none;
+  }
+
+  span {
+    color: transparent;
+    position: absolute;
+    white-space: pre;
+    cursor: text;
+    transform-origin: 0% 0%;
+    user-select: text;
+  }
+
+  /* Show the glyph boxes of the text layer fonts, see `#textLayer=visible`. */
+  &.debugFonts {
+    /* Blend the glyphs with the page so they show on any background. */
+    mix-blend-mode: difference;
+  }
+
+  &.debugFonts span {
+    color: cyan;
+  }
+
+  &.textLayerFonts {
+    font-kerning: normal;
+    font-variant-ligatures: none;
+  }
+
+  [data-vertical] {
+    writing-mode: vertical-rl;
+    /* Sideways glyphs retain the generated font's fractional advances. */
+    text-orientation: sideways;
+    cursor: vertical-text;
+  }
+
+  > :not(.markedContent),
+  .markedContent span:not(.markedContent) {
+    z-index: 1;
+  }
+
+  .markedContent {
+    display: contents;
+  }
+
+  span[role="img"] {
+    user-select: none;
+    cursor: default;
+  }
+
+  .highlight {
+    --highlight-bg-color: rgb(180 0 170 / 0.25);
+    --highlight-selected-bg-color: rgb(0 100 0 / 0.25);
+    --highlight-color: var(--highlight-bg-color);
+    --highlight-backdrop-filter: none;
+    --highlight-selected-backdrop-filter: none;
+
+    @media screen and (forced-colors: active) {
+      --highlight-bg-color: transparent;
+      --highlight-selected-bg-color: transparent;
+      --highlight-backdrop-filter: var(--hcm-highlight-filter);
+      --highlight-selected-backdrop-filter: var(
+        --hcm-highlight-selected-filter
+      );
+    }
+
+    --highlight-radius: calc(4 * var(--text-layer-screen-px));
+
+    margin: calc(-1 * var(--text-layer-screen-px));
+    padding: var(--text-layer-screen-px);
+    background-color: var(--highlight-color);
+    backdrop-filter: var(--highlight-backdrop-filter);
+    border-radius: var(--highlight-radius);
+
+    &.appended {
+      position: initial;
+    }
+
+    &.begin {
+      border-radius: var(--highlight-radius) 0 0 var(--highlight-radius);
+    }
+
+    &.end {
+      border-radius: 0 var(--highlight-radius) var(--highlight-radius) 0;
+    }
+
+    &.middle {
+      border-radius: 0;
+    }
+
+    &.selected {
+      --highlight-color: var(--highlight-selected-bg-color);
+
+      backdrop-filter: var(--highlight-selected-backdrop-filter);
+      scroll-margin-top: calc(50 * var(--text-layer-screen-px));
+    }
+  }
+
+  /* Paint the outline without breaking kerning across an inline highlight. */
+  &.textLayerFonts .highlight {
+    margin: 0;
+    padding: 0;
+    box-shadow: 0 0 0 var(--text-layer-screen-px) var(--highlight-color);
+  }
+
+  ::selection {
+    /* stylelint-disable declaration-block-no-duplicate-properties */
+    /*#if !MOZCENTRAL*/
+    background: rgba(0 0 255 / 0.25);
+    /*#endif*/
+    /* stylelint-enable declaration-block-no-duplicate-properties */
+    background: color-mix(in srgb, AccentColor, transparent 50%);
+    color: transparent;
+  }
+
+  &.selectionRendering {
+    ::selection {
+      background: transparent;
+      color: transparent;
+    }
+  }
+
+  .endOfContent {
+    display: block;
+    position: absolute;
+    inset: 100% 0 0;
+    z-index: 0;
+    cursor: default;
+    user-select: none;
+  }
+
+  &.selecting .endOfContent {
+    top: 0;
+  }
 }
 
-.textLayer :is(span, br) {
-  color: transparent;
+.textLayerImages {
   position: absolute;
-  white-space: pre;
-  cursor: text;
-  transform-origin: 0% 0%;
-}
-
-/* Only necessary in Google Chrome, see issue 14205, and most unfortunately
- * the problem doesn't show up in "text" reference tests. */
-/*#if !MOZCENTRAL*/
-.textLayer span.markedContent {
-  top: 0;
-  height: 0;
-}
-/*#endif*/
-
-.textLayer .highlight {
-  margin: -1px;
-  padding: 1px;
-  background-color: var(--highlight-bg-color);
-  border-radius: 4px;
-}
-
-.textLayer .highlight.appended {
-  position: initial;
-}
-
-.textLayer .highlight.begin {
-  border-radius: 4px 0 0 4px;
-}
-
-.textLayer .highlight.end {
-  border-radius: 0 4px 4px 0;
-}
-
-.textLayer .highlight.middle {
-  border-radius: 0;
-}
-
-.textLayer .highlight.selected {
-  background-color: var(--highlight-selected-bg-color);
-}
-
-.textLayer ::selection {
-  /*#if !MOZCENTRAL*/
-  background: blue;
-  /*#endif*/
-  background: AccentColor;
-}
-
-/* Avoids https://github.com/mozilla/pdf.js/issues/13840 in Chrome */
-/*#if !MOZCENTRAL*/
-.textLayer br::selection {
-  background: transparent;
-}
-/*#endif*/
-
-.textLayer .endOfContent {
-  display: block;
-  position: absolute;
-  inset: 100% 0 0;
-  z-index: -1;
-  cursor: default;
+  inset: 0;
   user-select: none;
-}
 
-.textLayer .endOfContent.active {
-  top: 0;
+  canvas {
+    position: absolute;
+    transform-origin: 0% 0%;
+  }
 }

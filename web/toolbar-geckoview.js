@@ -14,7 +14,7 @@
  */
 
 /**
- * @typedef {Object} ToolbarOptions
+ * @typedef {object} ToolbarOptions
  * @property {HTMLDivElement} mainContainer - Main container.
  * @property {HTMLDivElement} container - Container for the toolbar.
  * @property {HTMLButtonElement} download - Button to download the document.
@@ -25,49 +25,36 @@ class Toolbar {
 
   #eventBus;
 
-  #externalServices;
-
   /**
    * @param {ToolbarOptions} options
    * @param {EventBus} eventBus
-   * @param {IL10n} _l10n - Localization service.
-   * @param {Object} nimbusData - Nimbus configuration.
-   * @param {Object} externalServices - Interface for external services.
+   * @param {object} nimbusData - Nimbus configuration.
+   * @param {boolean} hasNativeTools - Whether the embedding app provides its
+   *   own PDF tools, in which case the viewer toolbar buttons are removed.
    */
-  constructor(options, eventBus, _l10n, nimbusData, externalServices) {
+  constructor(options, eventBus, nimbusData, hasNativeTools = false) {
     this.#eventBus = eventBus;
-    this.#externalServices = externalServices;
     const buttons = [
       {
         element: options.download,
         eventName: "download",
         nimbusName: "download-button",
       },
-      {
-        element: options.openInApp,
-        eventName: "openinexternalapp",
-        nimbusName: "open-in-app-button",
-      },
     ];
 
-    if (nimbusData) {
-      this.#buttons = [];
-      for (const button of buttons) {
-        if (nimbusData[button.nimbusName]) {
-          this.#buttons.push(button);
-        } else {
-          button.element.remove();
-        }
-      }
-      if (this.#buttons.length > 0) {
-        options.container.classList.add("show");
+    this.#buttons = [];
+    for (const button of buttons) {
+      if (!hasNativeTools && (!nimbusData || nimbusData[button.nimbusName])) {
+        this.#buttons.push(button);
       } else {
-        options.container.remove();
-        options.mainContainer.classList.add("noToolbar");
+        button.element.remove();
       }
-    } else {
+    }
+    if (this.#buttons.length > 0) {
       options.container.classList.add("show");
-      this.#buttons = buttons;
+    } else {
+      options.container.remove();
+      options.mainContainer.classList.add("noToolbar");
     }
 
     // Bind the event listeners for click and various other actions.
@@ -88,9 +75,12 @@ class Toolbar {
       element.addEventListener("click", evt => {
         if (eventName !== null) {
           this.#eventBus.dispatch(eventName, { source: this, ...eventDetails });
-          this.#externalServices.reportTelemetry({
-            type: "gv-buttons",
-            data: { id: `${element.id}_tapped` },
+          this.#eventBus.dispatch("reporttelemetry", {
+            source: this,
+            details: {
+              type: "gv-buttons",
+              data: { id: `${element.id}_tapped` },
+            },
           });
         }
       });

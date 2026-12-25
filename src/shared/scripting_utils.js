@@ -20,10 +20,16 @@
  *              unexpected/unnecessary size increase of the *built* files.
  */
 
+import { MathClamp } from "../shared/proposals.js";
+
 function makeColorComp(n) {
-  return Math.floor(Math.max(0, Math.min(1, n)) * 255)
+  return Math.floor(MathClamp(n, 0, 1) * 255)
     .toString(16)
     .padStart(2, "0");
+}
+
+function scaleAndClamp(x) {
+  return MathClamp(x, 0, 1) * 255;
 }
 
 // PDF specifications section 10.3
@@ -40,6 +46,11 @@ class ColorConverters {
     return ["RGB", g, g, g];
   }
 
+  static G_rgb([g]) {
+    g = scaleAndClamp(g);
+    return [g, g, g];
+  }
+
   static G_HTML([g]) {
     const G = makeColorComp(g);
     return `#${G}${G}${G}`;
@@ -49,15 +60,20 @@ class ColorConverters {
     return ["G", 0.3 * r + 0.59 * g + 0.11 * b];
   }
 
-  static RGB_HTML([r, g, b]) {
-    const R = makeColorComp(r);
-    const G = makeColorComp(g);
-    const B = makeColorComp(b);
-    return `#${R}${G}${B}`;
+  static RGB_rgb(color) {
+    return color.map(scaleAndClamp);
+  }
+
+  static RGB_HTML(color) {
+    return `#${color.map(makeColorComp).join("")}`;
   }
 
   static T_HTML() {
     return "#00000000";
+  }
+
+  static T_rgb() {
+    return [null];
   }
 
   static CMYK_RGB([c, y, m, k]) {
@@ -66,6 +82,14 @@ class ColorConverters {
       1 - Math.min(1, c + k),
       1 - Math.min(1, m + k),
       1 - Math.min(1, y + k),
+    ];
+  }
+
+  static CMYK_rgb([c, y, m, k]) {
+    return [
+      scaleAndClamp(1 - Math.min(1, c + k)),
+      scaleAndClamp(1 - Math.min(1, m + k)),
+      scaleAndClamp(1 - Math.min(1, y + k)),
     ];
   }
 
@@ -83,4 +107,44 @@ class ColorConverters {
   }
 }
 
-export { ColorConverters };
+const DateFormats = [
+  "m/d",
+  "m/d/yy",
+  "mm/dd/yy",
+  "mm/yy",
+  "d-mmm",
+  "d-mmm-yy",
+  "dd-mmm-yy",
+  "yy-mm-dd",
+  "mmm-yy",
+  "mmmm-yy",
+  "mmm d, yyyy",
+  "mmmm d, yyyy",
+  "m/d/yy h:MM tt",
+  "m/d/yy HH:MM",
+];
+const TimeFormats = ["HH:MM", "h:MM tt", "HH:MM:ss", "h:MM:ss tt"];
+
+/**
+ * Map the values to indices in exportValues, each value matching at most one
+ * entry since export values may be duplicated: the preferred indices (e.g. the
+ * current selection) come first, then the first matching entries.
+ * @param {Array<string>} exportValues
+ * @param {string|Array<string>|null} values
+ * @param {Array<number>} [preferred]
+ * @returns {Array<number>}
+ */
+function getOptionIndices(exportValues, values, preferred = []) {
+  const remaining = [].concat(values ?? []);
+  const indices = new Set();
+  for (const i of [...preferred, ...exportValues.keys()]) {
+    const j = remaining.indexOf(exportValues[i]);
+    if (j !== -1 && !indices.has(i)) {
+      remaining.splice(j, 1);
+      indices.add(i);
+    }
+  }
+  return [...indices].sort((a, b) => a - b);
+}
+
+export { ColorConverters, DateFormats, getOptionIndices, TimeFormats };
